@@ -202,6 +202,10 @@
         }
       }
     });
+    estilo.sources.osmBase = { type: 'raster', tileSize: 256,
+      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+      attribution: '&copy; OpenStreetMap' };
+    estilo.layers.splice(1, 0, { id: 'osm-base', type: 'raster', source: 'osmBase' });
     // Satelite (Esri) escondido, liga no menu; rotulos do vetor ficam por cima
     estilo.sources.sateliteEsri = { type: 'raster', tileSize: 256,
       tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
@@ -209,7 +213,7 @@
     var primeiroSimbolo = estilo.layers.findIndex(function (c) { return c.type === 'symbol'; });
     estilo.layers.splice(primeiroSimbolo < 0 ? estilo.layers.length : primeiroSimbolo, 0,
       { id: 'satelite-esri', type: 'raster', source: 'sateliteEsri',
-        layout: { visibility: 'none' } });
+        layout: { visibility: satelite ? 'visible' : 'none' } });
     return estilo;
   }
   function estiloReserva() {
@@ -217,8 +221,13 @@
     return { version: 8,
       sources: { osm: { type: 'raster', tileSize: 256,
         tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-        attribution: '&copy; OpenStreetMap' } },
-      layers: [{ id: 'osm', type: 'raster', source: 'osm' }] };
+        attribution: '&copy; OpenStreetMap' },
+        sateliteEsri: { type: 'raster', tileSize: 256,
+        tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+        attribution: 'Tiles &copy; Esri' } },
+      layers: [{ id: 'osm', type: 'raster', source: 'osm' },
+        { id: 'satelite-esri', type: 'raster', source: 'sateliteEsri',
+          layout: { visibility: satelite ? 'visible' : 'none' } }] };
   }
 
   function circuloGeoJSON(lat, lon, raioM) {
@@ -239,8 +248,9 @@
     if (mapa || typeof maplibregl === 'undefined') return;
     mapa = new maplibregl.Map({
       container: 'mapa', center: [lon, lat], zoom: 17, maxZoom: 20,
-      attributionControl: { compact: true }
+      style: estiloReserva(), attributionControl: { compact: true }
     });
+    setTimeout(function () { if (mapa) mapa.resize(); }, 300);
     mapa.addControl(new maplibregl.ScaleControl({ unit: 'metric', maxWidth: 90 }), 'bottom-left');
     mapa.on('dragstart', function () { seguir = false; });
     mapa.on('click', function (ev) {
@@ -252,7 +262,12 @@
       .catch(function () { return estiloReserva(); })
       .then(function (estilo) {
         mapa.setStyle(estilo);
-        mapa.once('styledata', function () {
+        var tentativas = 0;
+        (function aoCarregarEstilo() {
+          if (!mapa.isStyleLoaded() && tentativas++ < 40) {
+            setTimeout(aoCarregarEstilo, 250); return;
+          }
+          if (mapa.getSource('halo')) { mapaPronto = true; return; }
           mapa.addSource('halo', { type: 'geojson', data: vazio() });
           mapa.addLayer({ id: 'halo-fill', type: 'fill', source: 'halo',
             paint: { 'fill-color': '#ef4444', 'fill-opacity': 0.18 } });
@@ -269,9 +284,11 @@
             paint: { 'circle-radius': 7, 'circle-color': '#f59e0b',
                      'circle-stroke-color': '#ffffff', 'circle-stroke-width': 3 } });
           mapaPronto = true;
+          mapa.resize();
           if (pendente) { var d = pendente; pendente = null; desenhar(d); }
+          else if (ultimoDados) desenhar(ultimoDados);
           atualizarRegua();
-        });
+        })();
       });
   }
 
@@ -294,7 +311,7 @@
     el.semMapa.style.display = 'none';
     garantirMapa(pos.lat, pos.lon);
     if (!mapa) return;
-    if (!mapaPronto) { pendente = dados; return; }
+    if (!mapaPronto) pendente = dados;
 
     if (!marcador) {
       var div = document.createElement('div');
@@ -305,13 +322,15 @@
       marcador.getElement().className = 'pino' + (emAlerta ? ' alerta' : '');
     }
     var prec = (typeof pos.precisaoM === 'number' && pos.precisaoM >= 0) ? pos.precisaoM : null;
-    mapa.getSource('halo').setData(prec != null && mostrarHalo
+    if (mapa.getSource('halo')) mapa.getSource('halo').setData(prec != null && mostrarHalo
       ? circuloGeoJSON(pos.lat, pos.lon, prec) : vazio());
     var pontos = (dados.rastro || []).map(function (p) { return [p.lon, p.lat]; });
     pontos.push([pos.lon, pos.lat]);
-    mapa.getSource('rastro').setData(mostrarRastro && pontos.length > 1
-      ? linhaGeoJSON(pontos) : vazio());
-    mapa.setPaintProperty('rastro-linha', 'line-color', emAlerta ? '#dc2626' : '#7c3aed');
+    if (mapa.getSource('rastro')) {
+      mapa.getSource('rastro').setData(mostrarRastro && pontos.length > 1
+        ? linhaGeoJSON(pontos) : vazio());
+      mapa.setPaintProperty('rastro-linha', 'line-color', emAlerta ? '#dc2626' : '#7c3aed');
+    }
 
     if (primeiraVez && pontos.length > 1) {
       var b = new maplibregl.LngLatBounds(pontos[0], pontos[0]);
@@ -382,7 +401,7 @@
     var pos = dados.ultimaPosicao;
     // Parado = 0 km/h (o app so manda movimento com prova de deslocamento)
     el.velocidade.textContent =
-      pos && pos.velocidadeKmh != null ? Math.round(pos.velocidadeKmh) + ' km/h' : '—';
+      pos ? Math.round(pos.velocidadeKmh || 0) + ' km/h' : '—';
     el.bateria.textContent = pos && pos.bateria != null ? '🔋 ' + pos.bateria + '%' : '';
     var precM = pos && typeof pos.precisaoM === 'number' ? pos.precisaoM : null;
     if (precM != null && precM > 5) {
@@ -455,7 +474,8 @@
         '<button class="opcao" type="button" id="opCamadas">Camadas</button>' +
         (ultimaPos ? '<a class="opcao" target="_blank" rel="noopener noreferrer" href="' +
           'https://www.google.com/maps?q=' + ultimaPos.lat + ',' + ultimaPos.lon +
-          '">Abrir no Google</a>' : '');
+          '">Abrir no Google</a>'
+          : '<button class="opcao" type="button" disabled>Abrir no Google (aguardando posição)</button>');
     }
     h += '<button id="fecharFolha" type="button">Fechar</button>';
     el.folha.innerHTML = h;
@@ -484,7 +504,7 @@
   aplicar = function (dados) { ultimoDados = dados; aplicarOriginal(dados); };
   function trocarSatelite(ligarSat) {
     satelite = ligarSat;
-    if (mapa && mapaPronto && mapa.getLayer('satelite-esri')) {
+    if (mapa && mapa.getLayer('satelite-esri')) {
       mapa.setLayoutProperty('satelite-esri', 'visibility', satelite ? 'visible' : 'none');
     }
   }
