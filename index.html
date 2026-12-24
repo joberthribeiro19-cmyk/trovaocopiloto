@@ -82,9 +82,31 @@
   #reguaBar button { flex: 1; padding: 11px 6px; border: 0; border-radius: 12px; font-size: 15px;
     font-weight: 800; cursor: pointer; background: #f59e0b; color: #1c1005; }
   #reguaBar button.sec { background: rgba(51,65,85,.95); color: #fff; }
-  .pino { width: 22px; height: 22px; border-radius: 50%; background: #7c3aed;
-          border: 3px solid #fff; box-shadow: 0 0 0 4px rgba(124,58,237,.4), 0 6px 16px rgba(0,0,0,.4); }
-  .pino.alerta { background: #dc2626; box-shadow: 0 0 0 7px rgba(220,38,38,.45); }
+  /* Marcador (2026-12-24): parado ou lento (ate 30 km/h, compativel
+     com corrida a pe ou bicicleta) = ponto roxo de sempre; acima de
+     30 km/h = carro bonito da previa previa-mapa-carrinho.png, do
+     tamanho compativel com a via no mapa: comprimento igual ao
+     diametro do halo de raio de 5 m, sem minimo gigante (ver
+     ajustarTamanhoCarro), e girando no
+     sentido do deslocamento. A troca e suave, sem piscar. */
+  .carrinho { width: 30px; height: 30px; pointer-events: none; position: relative; }
+  .carrinho .giro { width: 100%; height: 100%; display: flex; align-items: center;
+    justify-content: center; transition: transform .7s ease, opacity .35s ease;
+    filter: drop-shadow(0 1px 2px rgba(0,0,0,.55)) drop-shadow(0 0 4px rgba(124,58,237,.65)); }
+  .carrinho svg { width: 14px; height: 30px; display: block; }
+  .carrinho .ponto { position: absolute; left: 50%; top: 50%; width: 24px; height: 24px;
+    margin: -12px 0 0 -12px; border-radius: 50%; background: #7c3aed;
+    border: 4px solid #fff; box-sizing: border-box;
+    box-shadow: 0 0 0 5px rgba(124,58,237,.35), 0 3px 8px rgba(0,0,0,.45);
+    opacity: 0; transform: scale(.55); transition: opacity .35s ease, transform .35s ease; }
+  .carrinho.parado .giro { opacity: 0; }
+  .carrinho.parado .ponto { opacity: 1; transform: scale(1); }
+  .carrinho.alerta:not(.parado) .giro { filter: drop-shadow(0 3px 6px rgba(0,0,0,.45))
+    drop-shadow(0 0 8px rgba(220,38,38,.95)); animation: pulsoCarro 1.1s ease-in-out infinite; }
+  .carrinho.alerta .ponto { background: #dc2626;
+    box-shadow: 0 0 0 5px rgba(220,38,38,.4), 0 3px 8px rgba(0,0,0,.45); }
+  .carrinho.alerta.parado .ponto { animation: pulsoCarro 1.1s ease-in-out infinite; }
+  @keyframes pulsoCarro { 0%,100% { opacity: 1; } 50% { opacity: .72; } }
   .maplibregl-ctrl-attrib { font-size: 10px; }
   .maplibregl-ctrl-scale { background: rgba(255,255,255,.85); font-weight: 700; color: #111; }
 </style>
@@ -152,9 +174,57 @@
 
   var mapa = null, marcador = null, seguir = true, primeiraVez = true, mapaPronto = false;
   var pendente = null; // ultimo dado, desenhado quando o estilo carregar
-  var satelite = false, mostrarRastro = false, mostrarHalo = true; // abre só no ponto; rastro só ligando em Camadas
+  var satelite = false, mostrarRastro = false, mostrarHalo = true; // abre só no marcador; rastro só ligando em Camadas
   var reguaAtiva = false, reguaPontos = [];
   var ultimoSinalEm = null, diferencaRelogio = 0, estadoAtual = null, ultimaPos = null;
+  var rumoCarro = 0, ultimaPosCarro = null;
+  // Carro bonito visto de cima, frente para cima: carroceria branca com
+  // sombreamento, rodas e retrovisores, vidros escuros, teto claro com
+  // raio dourado, farois amarelos e lanternas vermelhas (desenho nosso).
+  var SVG_CARRO = '<svg viewBox="0 0 60 130" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+    '<defs><linearGradient id="carroceria" x1="0" y1="0" x2="1" y2="0">' +
+    '<stop offset="0" stop-color="#dbe4ee"/><stop offset=".22" stop-color="#ffffff"/>' +
+    '<stop offset=".55" stop-color="#f4f7fb"/><stop offset="1" stop-color="#cbd5e1"/></linearGradient>' +
+    '<linearGradient id="vidro" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop offset="0" stop-color="#334155"/><stop offset="1" stop-color="#0b1220"/></linearGradient></defs>' +
+    '<rect x="2" y="18" width="8" height="24" rx="4" fill="#0b1220"/>' +
+    '<rect x="50" y="18" width="8" height="24" rx="4" fill="#0b1220"/>' +
+    '<rect x="2" y="90" width="8" height="24" rx="4" fill="#0b1220"/>' +
+    '<rect x="50" y="90" width="8" height="24" rx="4" fill="#0b1220"/>' +
+    '<path d="M14 8 Q30 1 46 8 L51 28 Q53 65 51 102 L46 122 Q30 129 14 122 L9 102 Q7 65 9 28 Z" ' +
+    'fill="url(#carroceria)" stroke="#334155" stroke-width="6"/>' +
+    '<ellipse cx="10" cy="43" rx="5" ry="7" fill="#f8fafc" stroke="#64748b" stroke-width="1.6"/>' +
+    '<ellipse cx="50" cy="43" rx="5" ry="7" fill="#f8fafc" stroke="#64748b" stroke-width="1.6"/>' +
+    '<path d="M16 31 Q30 25 44 31 L46 48 Q30 54 14 48 Z" fill="url(#vidro)"/>' +
+    '<rect x="15" y="54" width="30" height="34" rx="8" fill="#eef2f7" stroke="#cbd5e1" stroke-width="1.6"/>' +
+    '<path d="M33 58 L22 76 L29 76 L26 86 L39 68 L32 68 Z" fill="#f59e0b" stroke="#d97706" stroke-width="1"/>' +
+    '<path d="M15 94 Q30 89 45 94 L44 110 Q30 116 16 110 Z" fill="url(#vidro)"/>' +
+    '<circle cx="17" cy="10" r="4.4" fill="#fde047" stroke="#eab308" stroke-width="1.4"/>' +
+    '<circle cx="43" cy="10" r="4.4" fill="#fde047" stroke="#eab308" stroke-width="1.4"/>' +
+    '<circle cx="17" cy="120" r="4.2" fill="#ef4444" stroke="#b91c1c" stroke-width="1.3"/>' +
+    '<circle cx="43" cy="120" r="4.2" fill="#ef4444" stroke="#b91c1c" stroke-width="1.3"/></svg>';
+
+  // Tamanho do carro compativel com a via: comprimento = diametro do
+  // halo de raio de 5 m (10 m no chao), convertido para pixels pelo
+  // zoom atual. A largura sai 46% do comprimento, ou seja, cabe na
+  // rua desenhada (rua local tem cerca de 6 m no mapa). Minimo de
+  // 30 px, tamanho do print aprovado por ele no zoom de abertura:
+  // carro de 30 x 14 px, largura cabendo na via, sem ficar gigante.
+  // Aproximando, carro e halo
+  // crescem juntos na mesma escala da rua. Teto de 64 px.
+  function ajustarTamanhoCarro() {
+    if (!mapa || !marcador) return;
+    var lat = ultimaPos ? ultimaPos.lat : -2.6;
+    var metrosPorPixel = 40075016.686 * Math.cos(lat * Math.PI / 180) /
+      (512 * Math.pow(2, mapa.getZoom()));
+    var comprimento = Math.max(30, Math.min(64, 10 / metrosPorPixel));
+    var largura = comprimento * 60 / 130;
+    var caixa = marcador.getElement();
+    caixa.style.width = comprimento + 'px';
+    caixa.style.height = comprimento + 'px';
+    var svg = caixa.querySelector('svg');
+    if (svg) { svg.style.width = largura + 'px'; svg.style.height = comprimento + 'px'; }
+  }
 
   /* ===== Estilo amarelo do print que ele aprovou (2026-12-22) =====
      Dados OpenStreetMap via OpenFreeMap (vetor gratis, sem chave),
@@ -266,6 +336,7 @@
     setTimeout(function () { if (mapa) mapa.resize(); }, 300);
     mapa.addControl(new maplibregl.ScaleControl({ unit: 'metric', maxWidth: 90 }), 'top-left');
     mapa.on('dragstart', function () { seguir = false; });
+    mapa.on('zoom', ajustarTamanhoCarro);
     mapa.on('click', function (ev) {
       if (reguaAtiva) adicionarPontoRegua([ev.lngLat.lng, ev.lngLat.lat]);
     });
@@ -328,14 +399,38 @@
     if (!mapa) return;
     if (!mapaPronto) pendente = dados;
 
+    // Rumo do carrinho: campo do servidor se um dia vier; senao, sentido
+    // do ultimo deslocamento real (>=10 m). Parado, fica como estava.
+    var rumo = null;
+    [pos.direcao, pos.rumo, pos.heading, pos.bearing].forEach(function (v) {
+      if (rumo == null && typeof v === 'number' && isFinite(v)) rumo = v;
+    });
+    if (rumo == null && ultimaPosCarro &&
+        distanciaM([ultimaPosCarro.lon, ultimaPosCarro.lat], [pos.lon, pos.lat]) >= 10) {
+      rumo = rumoGraus([ultimaPosCarro.lon, ultimaPosCarro.lat], [pos.lon, pos.lat]);
+    }
+    if (rumo != null) rumoCarro = rumo;
+    if (!ultimaPosCarro ||
+        distanciaM([ultimaPosCarro.lon, ultimaPosCarro.lat], [pos.lon, pos.lat]) >= 10) {
+      ultimaPosCarro = pos;
+    }
+    // Parado ou lento = ponto; so vira carro acima de 30 km/h, quando
+    // a velocidade ja nao e compativel com corrida a pe ou bicicleta.
+    var rodando = Math.round(pos.velocidadeKmh || 0) > 30;
+    var classeMarcador = 'carrinho' + (rodando ? '' : ' parado') +
+      (emAlerta ? ' alerta' : '');
     if (!marcador) {
       var div = document.createElement('div');
-      div.className = 'pino' + (emAlerta ? ' alerta' : '');
+      div.className = classeMarcador;
+      div.innerHTML = '<div class="giro">' + SVG_CARRO + '</div><div class="ponto"></div>';
       marcador = new maplibregl.Marker({ element: div }).setLngLat([pos.lon, pos.lat]).addTo(mapa);
     } else {
       marcador.setLngLat([pos.lon, pos.lat]);
-      marcador.getElement().className = 'pino' + (emAlerta ? ' alerta' : '');
+      marcador.getElement().className = classeMarcador;
     }
+    ajustarTamanhoCarro();
+    var giro = marcador.getElement().firstChild;
+    if (giro) giro.style.transform = 'rotate(' + rumoCarro + 'deg)';
     var prec = (typeof pos.precisaoM === 'number' && pos.precisaoM >= 0) ? pos.precisaoM : null;
     if (mapa.getSource('halo')) mapa.getSource('halo').setData(prec != null && mostrarHalo
       ? circuloGeoJSON(pos.lat, pos.lon, prec) : vazio());
@@ -522,6 +617,13 @@
   el.btnCamadas.addEventListener('click', function () { abrirFolha('camadas'); });
 
   /* ===== Régua ===== */
+  function rumoGraus(a, b) {
+    var dLon = (b[0] - a[0]) * Math.PI / 180;
+    var la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+    var y = Math.sin(dLon) * Math.cos(la2);
+    var x = Math.cos(la1) * Math.sin(la2) - Math.sin(la1) * Math.cos(la2) * Math.cos(dLon);
+    return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  }
   function distanciaM(a, b) {
     var R = 6371000, dLat = (b[1] - a[1]) * Math.PI / 180, dLon = (b[0] - a[0]) * Math.PI / 180;
     var s = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
@@ -558,11 +660,20 @@
   el.reguaFechar.addEventListener('click', alternarRegua);
 
   if (previa) {
-    // Prova local do visual aprovado: Centro de Sao Luis, parado, halo 5 m
-    aplicar({ estado: 'em_turno', emTurno: true, ultimoSinalEm: Date.now(),
-      rua: 'Centro, São Luís',
-      ultimaPosicao: { lat: -2.5297, lon: -44.2970, velocidadeKmh: 0, bateria: 82, precisaoM: 5 },
-      rastro: [{ lat: -2.5315, lon: -44.2990 }, { lat: -2.5305, lon: -44.2980 }] });
+    // Prova local: alterna 0 km/h (ponto), 18 km/h (ponto, lento) e
+    // 42 km/h (carro) a cada 3 s, halo de raio de 5 m, sem servidor.
+    var velocidadesPrevia = [0, 18, 42], passoPrevia = 0;
+    var mostrarPrevia = function () {
+      aplicar({ estado: 'em_turno', emTurno: true, ultimoSinalEm: Date.now(),
+        rua: 'Centro, São Luís',
+        ultimaPosicao: { lat: -2.5297, lon: -44.2970,
+          velocidadeKmh: velocidadesPrevia[passoPrevia], bateria: 82,
+          precisaoM: 5, direcao: 45 },
+        rastro: [{ lat: -2.5315, lon: -44.2990 }, { lat: -2.5305, lon: -44.2980 }] });
+      passoPrevia = (passoPrevia + 1) % velocidadesPrevia.length;
+    };
+    mostrarPrevia();
+    setInterval(mostrarPrevia, 3000);
   } else if (!token) { mostrarForaDeTurno(); } else { buscar(); }
   setInterval(atualizarIdade, 1000);
 })();
